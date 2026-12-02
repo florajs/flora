@@ -6,8 +6,6 @@ const path = require('node:path');
 const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 
-const fsMock = require('mock-fs');
-// const sinon = require('sinon');
 const nullLogger = require('abstract-logging');
 const { ImplementationError } = require('@florajs/errors');
 
@@ -24,6 +22,32 @@ function parseXml(/* file */) {
     return Promise.resolve('xml config');
 }
 
+const originalCwd = process.cwd();
+let fsTreeDir = null;
+
+/**
+ * Write a directory tree ({ name: { ... } } for directories, { name: 'content' } for files)
+ * to a fresh temporary directory and make it the working directory (instead of mock-fs,
+ * which patches Node.js internals and does not work with Node.js 26).
+ */
+async function createFsTree(tree) {
+    async function write(dir, node) {
+        for (const [name, content] of Object.entries(node)) {
+            const target = path.join(dir, name);
+            if (typeof content === 'string') {
+                await fs.promises.writeFile(target, content);
+            } else {
+                await fs.promises.mkdir(target);
+                await write(target, content);
+            }
+        }
+    }
+
+    fsTreeDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'flora-config-loader-'));
+    await write(fsTreeDir, tree);
+    process.chdir(fsTreeDir);
+}
+
 describe('config-loader', () => {
     it('should issue an error if config directory does not exist', async () => {
         const directory = path.resolve('nonexistent-directory');
@@ -35,7 +59,7 @@ describe('config-loader', () => {
     });
 
     it('should read configs from directories', async () => {
-        fsMock({
+        await createFsTree({
             config: {
                 resource1: { 'config.xml': '' },
                 resource2: { 'config.xml': '' }
@@ -55,7 +79,7 @@ describe('config-loader', () => {
     });
 
     it('should read configs recursively', async () => {
-        fsMock({
+        await createFsTree({
             config: {
                 groupfolder1: {
                     resource: {
@@ -86,7 +110,7 @@ describe('config-loader', () => {
     });
 
     it('should strip path to config directory from resource', async () => {
-        fsMock({
+        await createFsTree({
             configs: {
                 are: {
                     stored: {
@@ -119,7 +143,7 @@ describe('config-loader', () => {
     });
 
     it('should strip path also for relative paths', async () => {
-        fsMock({
+        await createFsTree({
             configs: {
                 'relative-path': {
                     resource1: { 'config.xml': '' }
@@ -140,7 +164,7 @@ describe('config-loader', () => {
     });
 
     it('should issue an error if no parser is found for a file extension extension', async () => {
-        fsMock({
+        await createFsTree({
             config: {
                 resource1: { 'config.xml': '' },
                 resource2: { 'config.json': '' }
@@ -155,7 +179,7 @@ describe('config-loader', () => {
     });
 
     it('should register additional loaders', async () => {
-        fsMock({
+        await createFsTree({
             config: {
                 resource1: { 'config.xml': '' },
                 resource2: { 'config.json': '' }
@@ -178,7 +202,7 @@ describe('config-loader', () => {
     });
 
     it('should ignore all other but config files', async () => {
-        fsMock({
+        await createFsTree({
             config: {
                 groupfolder1: {
                     resource: { 'config.xml': '' }
@@ -229,12 +253,6 @@ describe('config-loader', () => {
             await fs.promises.rm(tmpDir, { recursive: true, force: true });
         });
 
-        /**
-         * require() reads through the real fs module, so mock-fs (which only patches
-         * the public fs API, not the internal bindings the CJS loader uses to resolve
-         * and load modules) can't be used to test instance-file loading. Write real,
-         * throwaway files to disk instead.
-         */
         async function createTmpResourceDir(instanceFileName, instanceFileContent) {
             const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'flora-config-loader-'));
             await fs.promises.mkdir(path.join(dir, 'resource1'));
@@ -264,7 +282,9 @@ describe('config-loader', () => {
         });
     });
 
-    afterEach(() => {
-        fsMock.restore(); // restore original node.js fs module
+    afterEach(async () => {
+        process.chdir(originalCwd);
+        if (fsTreeDir) await fs.promises.rm(fsTreeDir, { recursive: true, force: true });
+        fsTreeDir = null;
     });
 });
