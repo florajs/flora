@@ -1136,6 +1136,33 @@ describe('request-resolver', () => {
 
             assert.doesNotThrow(() => requestResolver(req, resourceConfigs), Error);
         });
+
+        it('rejects Object.prototype member names without polluting Object.prototype', () => {
+            // /article/?filter=__proto__.x=1 etc. on a resource with extensions.subResources
+            const configs = structuredClone(resourceConfigs);
+            configs.article.instance = { extensions: { subResources: { author: {} } } };
+
+            const requests = [
+                { filter: [[{ attribute: ['__proto__', 'x'], operator: 'equal', value: 1 }]] },
+                { order: [{ attribute: ['__proto__'], direction: 'asc' }] },
+                { select: { constructor: {} } },
+                { select: { author: { select: { toString: {} } } } },
+                // as returned by @florajs/request-parser for "title,__proto__(limit=1)" (own property):
+                { select: Object.defineProperty({ title: {} }, '__proto__', { value: { limit: 1 }, enumerable: true }) }
+            ];
+
+            try {
+                for (const req of requests) {
+                    assert.throws(
+                        () => requestResolver({ resource: 'article', ...req }, configs),
+                        (err) => err instanceof RequestError && err.message.startsWith('Unknown attribute')
+                    );
+                }
+                assert.equal(Object.hasOwn(Object.prototype, 'extensions'), false);
+            } finally {
+                delete Object.prototype.extensions;
+            }
+        });
     });
 
     describe('request resolving with relations', () => {
